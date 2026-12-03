@@ -1,0 +1,20 @@
+# maglia -- estate PQ fleet VPN: coordination plane (Rust).
+# Workspace layout: maglia-core (wire types + signing), maglia-agent
+# (peer-side netmap law), maglia-coord (coordination service).
+# The data plane is adopted, never built here: kernel WireGuard +
+# stock Rosenpass (STUDY.md SS6 hard line).
+[workspace]
+resolver = "2"
+members = ["crates/maglia-core", "crates/maglia-agent", "crates/maglia-coord"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+base64 = "0.22"
+ed25519-dalek = "2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"

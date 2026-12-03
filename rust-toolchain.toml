@@ -1,0 +1,7 @@
+# Toolchain of record: primo's Arch rust package, cargo/rustc 1.100.1
+# (verified on primo 2026-12-03). Primo's cargo is the distribution
+# binary, not a rustup shim, so this file documents the pin for
+# rustup-managed environments rather than driving primo's build.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
