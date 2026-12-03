@@ -15,6 +15,14 @@ Subcommands:
                                Any failure: refuse, keep the previous
                                applied netmap, log AUDIT_ALERT locally
                                (and POST it if the data listener answers).
+                               A verified netmap with ZERO peers is also
+                               refused (NETMAP_EMPTY_REFUSED): after a
+                               coordination-store wipe the genuine server
+                               signs exactly that, and applying it would
+                               silently strike the fleet from this peer.
+                               Decommissioning is an Owner act by hand,
+                               never a netmap push. (T3; T2-RECORD's
+                               banked empty-netmap hole.)
 
 The verification is the Nebula correction in reduced form: authorisation
 travels in countersigned certificates, so a compromised or rogue server
@@ -139,6 +147,13 @@ def netmap(host_id):
         capture_output=True).stdout
     if hashlib.sha256(pol_bytes).hexdigest() != doc["policy_hash"]:
         alert(host_id, "POLICY_HASH_MISMATCH", "policy != git HEAD")
+        return 1
+    if not doc["peers"]:
+        # Empty-netmap law (T3): never apply a zero-peer netmap, at
+        # genesis or over a live one. Placed before the certificate
+        # loop, which is vacuous over zero peers -- that vacuity is
+        # precisely how the hole passed verification at T2.
+        alert(host_id, "NETMAP_EMPTY_REFUSED", "zero peers in signed netmap")
         return 1
     now = int(time.time())
     for peer in doc["peers"]:
