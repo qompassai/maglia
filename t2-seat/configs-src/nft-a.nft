@@ -1,0 +1,13 @@
+# shroudmesh T2 -- leaf-host egress policy (STUDY 2.6 / T6): interface
+# based, not tunnel-state based. DNS-shaped egress is accepted on the
+# loopback and the overlay interface only; on every other interface it
+# is dropped, so "tunnel down" fails closed instead of leaking.
+table inet shroud {
+  chain output {
+    type filter hook output priority 0; policy accept;
+    oifname "lo" accept
+    oifname "wg0" accept
+    udp dport { 53, 853 } drop
+    tcp dport { 53, 853 } drop
+  }
+}

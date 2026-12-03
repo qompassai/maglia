@@ -1,0 +1,16 @@
+# shroudmesh T2 -- egress-host policy (STUDY 2.6): B recurses from the
+# roots, so port-53 egress on the underlay is allowed to the root /
+# authoritative hierarchy ONLY (destination allowlist). Everything else
+# DNS-shaped on non-overlay interfaces is dropped -- including the
+# planted underlay resolver at 10.99.1.99 and all DoT (853).
+table inet shroud {
+  chain output {
+    type filter hook output priority 0; policy accept;
+    oifname "lo" accept
+    oifname "wg0" accept
+    ip daddr 10.99.1.53 udp dport 53 accept
+    ip daddr 10.99.1.53 tcp dport 53 accept
+    udp dport { 53, 853 } drop
+    tcp dport { 53, 853 } drop
+  }
+}

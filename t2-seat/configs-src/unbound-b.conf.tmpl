@@ -1,0 +1,35 @@
+# shroudmesh T2 -- Unbound, egress host (B). STUDY 2.6: B is the
+# designated estate egress host: its Unbound recurses from the roots
+# itself (here: the seat's test hierarchy), validating DNSSEC with
+# QNAME minimisation, and serves the fleet over the overlay.
+# The planted underlay resolver (10.99.1.99) is explicitly never queried.
+server:
+  verbosity: 1
+  val-log-level: 2
+  chroot: ""
+  username: ""
+  directory: "@SEAT@/run/unbound-b"
+  pidfile: "@SEAT@/run/unbound-b/unbound.pid"
+  do-daemonize: no
+  use-syslog: no
+  logfile: ""
+  interface: 127.0.0.1
+  interface: 100.64.250.2
+  access-control: 127.0.0.0/8 allow
+  access-control: 100.64.250.0/24 allow
+  access-control: 0.0.0.0/0 refuse
+  qname-minimisation: yes
+  prefetch: yes
+  root-hints: "@SEAT@/run/zones/root.hints"
+  trust-anchor-file: "@SEAT@/run/zones/root.anchor"
+  do-not-query-address: 10.99.1.99
+  # RC-5 cure: override Unbound's compiled-in special-use local zone
+  # for test. so the seat hierarchy recurses (see unbound-a.conf.tmpl).
+  local-zone: "test." transparent
+  local-zone: "fleet." static
+  local-data: 'a.fleet. 300 IN A 100.64.250.1'
+  local-data: 'b.fleet. 300 IN A 100.64.250.2'
+  local-data: 'coord.fleet. 300 IN A 100.64.250.3'
+  local-data: 'a.fleet. 300 IN AAAA fd42:5d00:1::1'
+  local-data: 'b.fleet. 300 IN AAAA fd42:5d00:1::2'
+  local-data: 'coord.fleet. 300 IN AAAA fd42:5d00:1::3'
