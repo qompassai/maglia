@@ -1,0 +1,70 @@
+{
+  "capabilities": {
+    "extensions": [
+      {
+        "description": "This agent's interface is MCP over stdio, not A2A. The card is a capability manifest and discovery record, not an A2A endpoint declaration; no A2A endpoint exists for this agent. The params carry the invocation facts a client config generator needs to wire this server from the card alone.",
+        "params": {
+          "generatedFrom": {
+            "date": "2026-12-11",
+            "generator": "fleet shape-cure lane C 2026-12-11 (authored from repo manifest + README; not install-generated)",
+            "sourceCommit": "01da786"
+          },
+          "implementation": "maglia-coord",
+          "interface": "mcp",
+          "invocation": {
+            "args": [],
+            "command": "/opt/maglia/bin/maglia-coord",
+            "protocolEra": "2026-07-28",
+            "transport": "stdio"
+          },
+          "registryName": "ai.qompass/maglia"
+        },
+        "required": false,
+        "uri": "https://qompass.ai/extensions/mcp-interface/v1"
+      }
+    ],
+    "pushNotifications": false,
+    "streaming": false
+  },
+  "defaultInputModes": [
+    "application/json"
+  ],
+  "defaultOutputModes": [
+    "application/json"
+  ],
+  "description": "Maglia is the Qompass AI estate's own multi-node post-quantum VPN: kernel WireGuard data plane, Rosenpass hybrid Classic McEliece + ML-KEM-768 key plane, and an estate-built coordination plane (maglia-coord) that distributes keys and policy but never sees traffic. This identity enrolment is authored from the repo: maglia-coord is a coordination server, not an MCP stdio server; the card is a discovery record carrying the /opt invocation of record.",
+  "documentationUrl": "https://github.com/qompassai/maglia",
+  "name": "Maglia",
+  "provider": {
+    "organization": "Qompass AI",
+    "url": "https://qompass.ai"
+  },
+  "skills": [
+    {
+      "description": "Distributes keys and policy to mesh nodes; never sees traffic.",
+      "id": "coordination",
+      "name": "Coordination plane",
+      "tags": [
+        "mcp",
+        "maglia"
+      ]
+    },
+    {
+      "description": "Rosenpass hybrid key exchange feeding WireGuard's PSK slot on a ~2-minute rotation lifecycle.",
+      "id": "pq-key-plane",
+      "name": "PQ key plane",
+      "tags": [
+        "mcp",
+        "maglia"
+      ]
+    }
+  ],
+  "supportedInterfaces": [
+    {
+      "protocolBinding": "https://qompass.ai/extensions/mcp-interface/v1",
+      "protocolVersion": "1.0",
+      "url": "/opt/maglia/bin/maglia-coord"
+    }
+  ],
+  "version": "0.1.0"
+}

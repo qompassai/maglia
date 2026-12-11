@@ -1,0 +1,44 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "ai.qompass/identity": {
+        "about": "https://qompass.ai/about",
+        "contact": "mailto:map@qompass.ai",
+        "cratesIoMaintainer": "https://crates.io/users/PhaedrusFlow",
+        "githubMaintainer": "https://github.com/PhaedrusFlow",
+        "githubOrganization": "https://github.com/qompassai",
+        "gitlabMaintainer": "https://gitlab.com/PhaedrusFlow",
+        "huggingFace": "https://huggingface.co/qompass",
+        "mcpCatalog": "https://qompass.ai/solutions/mcp-servers/",
+        "orcid": "https://orcid.org/0000-0002-0302-4812",
+        "publisher": "Qompass AI",
+        "zenodoCommunity": "https://zenodo.org/communities/qompassai"
+      },
+      "ai.qompass/maglia/generated-from": {
+        "date": "2026-12-11",
+        "generator": "fleet shape-cure lane C 2026-12-11 (authored from repo manifest + README; not install-generated)",
+        "sourceCommit": "01da786"
+      }
+    }
+  },
+  "description": "Maglia is the Qompass AI estate's own multi-node post-quantum VPN: kernel WireGuard data plane, Rosenpass hybrid Classic McEliece + ML-KEM-768 key plane, and an estate-built coordination plane (maglia-coord) that distributes keys and policy but never sees traffic. This identity enrolment is authored from the repo: maglia-coord is a coordination server, not an MCP stdio server; the card is a discovery record carrying the /opt invocation of record.",
+  "name": "ai.qompass/maglia",
+  "packages": [
+    {
+      "identifier": "maglia-coord",
+      "registryType": "cargo",
+      "transport": {
+        "type": "stdio"
+      },
+      "version": "0.1.0"
+    }
+  ],
+  "repository": {
+    "source": "github",
+    "url": "https://github.com/qompassai/maglia"
+  },
+  "title": "Maglia",
+  "version": "0.1.0",
+  "websiteUrl": "https://github.com/qompassai/maglia"
+}
