@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "maglia": {
+      "command": "/opt/maglia/bin/maglia-coord",
+      "args": []
+    }
+  }
+}
