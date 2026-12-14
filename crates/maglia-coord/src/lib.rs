@@ -40,9 +40,15 @@ pub const SCHEDULE_TTL_S: u64 = 260;
 pub const AUDIT_TTL_S: u64 = 604_800;
 /// Netmap document lifetime served to peers.
 pub const NETMAP_TTL_S: i64 = 3_600;
-/// Largest request body the service will parse (requests are small
-/// registry documents; the bound is checked before deserialisation).
-pub const REQUEST_BYTES_MAX: usize = 65_536;
+/// Largest request body the service will parse (the bound is
+/// checked before deserialisation). The largest legitimate request
+/// is an enrolment carrying a Classic McEliece 460896 Rosenpass
+/// public key: 524,160 raw bytes, ~700 KB in base64, plus the JSON
+/// envelope. The bound therefore matches `VALUE_BYTES_MAX`; the
+/// seat server (Python) accepted such enrolments, and the earlier
+/// 64 KiB bound made a real Rosenpass host unenrollable through
+/// this port (found at the founding deployment, 2026-12-14).
+pub const REQUEST_BYTES_MAX: usize = 1 << 20;
 /// Largest single value the Valkey client will read or write.
 pub const VALUE_BYTES_MAX: usize = 1 << 20;
 /// Largest key count a `KEYS` reply may carry.
@@ -909,4 +915,21 @@ mod tests {
             ])
         );
     }
+    #[test]
+    fn enrol_request_with_mceliece_sized_key_parses() {
+        // A real Rosenpass host presents its Classic McEliece 460896
+        // public key (524,160 raw bytes) in rp_pub_b64; the request
+        // must fit the body bound and parse (deployment cure,
+        // 2026-12-14).
+        let rp_b64 = B64.encode(vec![3u8; 524_160]);
+        let body = serde_json::json!({
+            "cred": "c", "host_id": "a", "wg_pub": wg_pub(1),
+            "rp_pub_b64": rp_b64, "tags": ["fleet"],
+        });
+        let bytes = body.to_string().into_bytes();
+        assert!(bytes.len() > 65_536);
+        assert!(bytes.len() <= REQUEST_BYTES_MAX);
+        parse_enrol_request(&bytes).expect("mceliece-sized enrol parses");
+    }
+
 }

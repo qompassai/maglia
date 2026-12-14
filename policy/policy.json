@@ -1,0 +1,16 @@
+{
+ "hosts": {
+  "primo": {
+   "addr4": "100.64.250.1",
+   "addr6": "fd42:5d00:1::1",
+   "rp_pub_sha256": "534dd7098a4a0efca19cbb37c21770b0591efb5c1a4dd13640cb6a1b10fd0b26",
+   "wg_pub": "shZlsNyy4t+zfWw+ZUTwzzEIFwnRsGOqdWlvOnL7IAM="
+  }
+ },
+ "tag_vocabulary": [
+  "fleet",
+  "egress",
+  "coordination"
+ ],
+ "v": 1
+}
