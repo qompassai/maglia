@@ -1,5 +1,11 @@
 {
  "hosts": {
+  "hatch": {
+   "addr4": "100.64.250.2",
+   "addr6": "fd42:5d00:1::2",
+   "rp_pub_sha256": "ba35b636a36abce7b67993ad668aa238d137b09bf11e1969bec957a3e6a1bdc3",
+   "wg_pub": "5JJGEzrAMm03jVGXUWsBO4+xuO6Wi++W0DeJ/Wp0tzM="
+  },
   "primo": {
    "addr4": "100.64.250.1",
    "addr6": "fd42:5d00:1::1",
