@@ -18,17 +18,28 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use ed25519_dalek::SigningKey;
 use maglia_core::{
-    sha256_hex, sign, Certificate, Netmap, PeerEntry, SignedCertificate, SignedNetmap,
+    sha256_hex, sign, verify, Certificate, Netmap, PeerEntry, SignedCertificate, SignedNetmap,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
+use x25519_dalek::{PublicKey as X25519Public, StaticSecret};
 
-/// Enrolment certificate lifetime: 24 h (STUDY.md SS2.3).
+/// Enrolment certificate lifetime: 24 h (STUDY.md SS2.3). This
+/// const is now only the default: the deployed policy's
+/// `renewal.cert_ttl_s` is the authority at enrol and renewal
+/// (Owner ruling 2026-12-14, automated renewal).
 pub const CERT_TTL_S: i64 = 86_400;
+/// Renewal challenge lifetime: a 5-minute window in which the
+/// device proves possession of its WireGuard key (see `renew`).
+pub const CHALLENGE_TTL_S: i64 = 300;
+/// Bound on simultaneously outstanding renewal challenges. The
+/// challenge table is coord process memory, and bounded work
+/// is the house rule.
+pub const CHALLENGES_MAX: usize = 1_024;
 /// One-shot enrolment credential lifetime: at most 1 h (SS2.3).
 pub const ENROL_CRED_TTL_S: u64 = 3_600;
 /// Presence entries: at most 5 min (SS2.7 TTL table).
@@ -74,6 +85,18 @@ pub enum CoordError {
     TagRefused,
     /// Verb requires an enrolled host.
     NotEnrolled,
+    /// Renewal challenge unknown, expired, bound to another
+    /// host, or already spent (challenges die on any attempt).
+    ChallengeRefused,
+    /// Renewal proof does not match the policy-pinned key.
+    ProofRefused,
+    /// Presented certificate's signature does not verify
+    /// against the CA, or its binding differs from policy.
+    CertInvalid,
+    /// Presented certificate is expired; renewal of an expired
+    /// cert is refused by policy (Owner ceremony is the
+    /// fallback).
+    CertExpired,
     /// The git-held policy itself failed to load.
     Policy(String),
     /// The state store failed.
@@ -92,6 +115,10 @@ impl CoordError {
             CoordError::PubkeyMismatch => "ENROL_PUBKEY_MISMATCH",
             CoordError::TagRefused => "TAG_REFUSED",
             CoordError::NotEnrolled => "NOT_ENROLLED",
+            CoordError::ChallengeRefused => "CHALLENGE_REFUSED",
+            CoordError::ProofRefused => "RENEWAL_PROOF_REFUSED",
+            CoordError::CertInvalid => "CERT_INVALID",
+            CoordError::CertExpired => "CERT_EXPIRED",
             CoordError::Policy(_) | CoordError::Store(_) => "INTERNAL",
         }
     }
@@ -106,7 +133,11 @@ impl CoordError {
             | CoordError::TagRefused => 400,
             CoordError::CredentialRefused
             | CoordError::HostNotInPolicy
-            | CoordError::NotEnrolled => 403,
+            | CoordError::NotEnrolled
+            | CoordError::ChallengeRefused
+            | CoordError::ProofRefused
+            | CoordError::CertInvalid
+            | CoordError::CertExpired => 403,
             CoordError::Policy(_) | CoordError::Store(_) => 500,
         }
     }
@@ -387,6 +418,55 @@ impl StateStore for ValkeyStore {
 pub struct Policy {
     pub hosts: BTreeMap<String, PolicyHost>,
     pub tag_vocabulary: Vec<String>,
+    /// Renewal policy (absent in pre-renewal policies; the
+    /// defaults then apply, byte-for-byte the founding values).
+    #[serde(default)]
+    pub renewal: RenewalPolicy,
+}
+
+/// The renewal policy (policy-as-code, Owner ruling 2026-12-14:
+/// renewal of already-enrolled devices is an automated service
+/// act). The coord enforces `cert_ttl_s` and
+/// `expired_cert_renewal`; `renew_before_fraction` is scheduling
+/// policy consumed by each node's renewal client (the coord
+/// does not refuse an early renewal by an authenticated
+/// identity holder — it audits it).
+#[derive(Clone, Debug, Deserialize)]
+pub struct RenewalPolicy {
+    /// Certificate lifetime issued at enrol and at renewal.
+    #[serde(default = "default_cert_ttl_s")]
+    pub cert_ttl_s: i64,
+    /// Renew at or before this fraction of the cert's life has
+    /// elapsed (0.5 = at half-life).
+    #[serde(default = "default_renew_before_fraction")]
+    pub renew_before_fraction: f64,
+    /// What an expired cert gets at renewal. Only `"refuse"` is
+    /// implemented; any other value is a policy load error
+    /// (fail-closed), never a silent reinterpretation.
+    #[serde(default = "default_expired_cert_renewal")]
+    pub expired_cert_renewal: String,
+}
+
+fn default_cert_ttl_s() -> i64 {
+    CERT_TTL_S
+}
+
+fn default_renew_before_fraction() -> f64 {
+    0.5
+}
+
+fn default_expired_cert_renewal() -> String {
+    "refuse".to_string()
+}
+
+impl Default for RenewalPolicy {
+    fn default() -> Self {
+        RenewalPolicy {
+            cert_ttl_s: default_cert_ttl_s(),
+            renew_before_fraction: default_renew_before_fraction(),
+            expired_cert_renewal: default_expired_cert_renewal(),
+        }
+    }
 }
 
 /// One host's policy-pinned registry values.
@@ -405,6 +485,22 @@ impl Policy {
     pub fn load(bytes: &[u8]) -> Result<(Policy, String), CoordError> {
         let policy: Policy =
             serde_json::from_slice(bytes).map_err(|e| CoordError::Policy(format!("parse: {e}")))?;
+        if policy.renewal.cert_ttl_s <= 0 {
+            return Err(CoordError::Policy(
+                "renewal.cert_ttl_s must be positive".to_string(),
+            ));
+        }
+        if !(0.0..1.0).contains(&policy.renewal.renew_before_fraction) {
+            return Err(CoordError::Policy(
+                "renewal.renew_before_fraction must be in [0, 1)".to_string(),
+            ));
+        }
+        if policy.renewal.expired_cert_renewal != "refuse" {
+            return Err(CoordError::Policy(format!(
+                "renewal.expired_cert_renewal {:?} is not implemented (only \"refuse\")",
+                policy.renewal.expired_cert_renewal
+            )));
+        }
         Ok((policy, sha256_hex(bytes)))
     }
 }
@@ -421,6 +517,39 @@ pub struct EnrolRequest {
     pub wg_pub: String,
     pub rp_pub_b64: String,
     pub tags: Vec<String>,
+}
+
+/// Renewal challenge request (closed schema): the host_id only.
+/// The reply carries the coord's ephemeral X25519 public key;
+/// the matching secret never leaves the coord process.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewChallengeRequest {
+    pub host_id: String,
+}
+
+/// Renewal request (closed schema): the host's current CA-signed
+/// certificate, the challenge id, and the proof of possession --
+/// `sha256_hex(shared ‖ challenge_id ‖ host_id)` where `shared`
+/// is the X25519 output of the host's WireGuard private key and
+/// the challenge's ephemeral public key. No key material travels:
+/// the proof is a digest, and the certificate is a public
+/// document the netmap already distributes.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewRequest {
+    pub host_id: String,
+    pub cert: SignedCertificate,
+    pub challenge_id: String,
+    pub proof: String,
+}
+
+/// What a renewal challenge returns.
+#[derive(Debug, Serialize)]
+pub struct RenewChallengeResponse {
+    pub challenge_id: String,
+    pub ephemeral_pub_b64: String,
+    pub expires: i64,
 }
 
 /// Presence report (data listener).
@@ -459,6 +588,16 @@ fn parse_request<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Coor
 
 /// Parse an enrolment request body (closed schema).
 pub fn parse_enrol_request(bytes: &[u8]) -> Result<EnrolRequest, CoordError> {
+    parse_request(bytes)
+}
+
+/// Parse a renewal challenge request body (closed schema).
+pub fn parse_renew_challenge_request(bytes: &[u8]) -> Result<RenewChallengeRequest, CoordError> {
+    parse_request(bytes)
+}
+
+/// Parse a renewal request body (closed schema).
+pub fn parse_renew_request(bytes: &[u8]) -> Result<RenewRequest, CoordError> {
     parse_request(bytes)
 }
 
@@ -518,6 +657,18 @@ fn valid_host_id(host_id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// One outstanding renewal challenge. The ephemeral secret is
+/// held in coord process memory only: the state store's
+/// never-list forbids key material of any kind at any TTL, so
+/// challenges are never written to the store. A coord restart
+/// drops outstanding challenges and the device simply asks
+/// again.
+struct RenewChallenge {
+    host_id: String,
+    secret: [u8; 32],
+    expires: i64,
+}
+
 /// The coordination service over a state store.
 pub struct CoordService<S: StateStore> {
     store: S,
@@ -525,6 +676,7 @@ pub struct CoordService<S: StateStore> {
     policy: Policy,
     policy_hash: String,
     policy_commit: String,
+    challenges: BTreeMap<String, RenewChallenge>,
 }
 
 impl<S: StateStore> CoordService<S> {
@@ -543,6 +695,7 @@ impl<S: StateStore> CoordService<S> {
             policy,
             policy_hash,
             policy_commit,
+            challenges: BTreeMap::new(),
         }
     }
 
@@ -596,7 +749,7 @@ impl<S: StateStore> CoordService<S> {
             addr6: host.addr6.clone(),
             tags: tags.clone(),
             issued: now,
-            expires: now + CERT_TTL_S,
+            expires: now + self.policy.renewal.cert_ttl_s,
         };
         let sig = sign(&self.ca, &cert).map_err(|e| CoordError::Store(e.to_string()))?;
         let certdoc = SignedCertificate { cert, sig };
@@ -612,8 +765,11 @@ impl<S: StateStore> CoordService<S> {
         };
         let value = serde_json::to_string(&record)
             .map_err(|e| CoordError::Store(format!("serialise record: {e}")))?;
-        self.store
-            .set(&format!("peer:{}", req.host_id), &value, CERT_TTL_S as u64)?;
+        self.store.set(
+            &format!("peer:{}", req.host_id),
+            &value,
+            self.policy.renewal.cert_ttl_s as u64,
+        )?;
         self.store.del(&cred_key)?;
         self.audit("enrol", &req.host_id, now)?;
         Ok(EnrolResponse {
@@ -621,6 +777,185 @@ impl<S: StateStore> CoordService<S> {
             addr4: host.addr4,
             addr6: host.addr6,
         })
+    }
+
+    /// Begin a renewal: mint an ephemeral X25519 challenge for a
+    /// policy member. The secret is drawn from the OS entropy
+    /// source and kept in process memory only (see
+    /// `RenewChallenge`); the reply carries only its public half.
+    pub fn renew_challenge(
+        &mut self,
+        req: &RenewChallengeRequest,
+        now: i64,
+    ) -> Result<RenewChallengeResponse, CoordError> {
+        if !valid_host_id(&req.host_id) {
+            return Err(CoordError::HostIdRefused);
+        }
+        if !self.policy.hosts.contains_key(&req.host_id) {
+            return Err(CoordError::HostNotInPolicy);
+        }
+        self.challenges.retain(|_, c| c.expires > now);
+        if self.challenges.len() >= CHALLENGES_MAX {
+            return Err(CoordError::Store("challenge table full".to_string()));
+        }
+        let mut secret = [0u8; 32];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut secret))
+            .map_err(|e| CoordError::Store(format!("entropy: {e}")))?;
+        let ephemeral_pub = X25519Public::from(&StaticSecret::from(secret));
+        let mut id_material = Vec::with_capacity(32 + 32 + 8);
+        id_material.extend_from_slice(&secret);
+        id_material.extend_from_slice(req.host_id.as_bytes());
+        id_material.extend_from_slice(&now.to_be_bytes());
+        let challenge_id = sha256_hex(&id_material);
+        let expires = now + CHALLENGE_TTL_S;
+        self.challenges.insert(
+            challenge_id.clone(),
+            RenewChallenge {
+                host_id: req.host_id.clone(),
+                secret,
+                expires,
+            },
+        );
+        Ok(RenewChallengeResponse {
+            challenge_id,
+            ephemeral_pub_b64: B64.encode(ephemeral_pub.as_bytes()),
+            expires,
+        })
+    }
+
+    /// Renew an enrolled host's certificate (Owner ruling
+    /// 2026-12-14: automated for already-enrolled devices; new
+    /// devices still enter only through the gated `enrol`).
+    ///
+    /// The presented certificate establishes which enrolled
+    /// identity is being renewed; the challenge proof
+    /// authenticates it — possession of the policy-pinned
+    /// WireGuard private key. Every identity field of the fresh
+    /// cert comes from policy, so renewal cannot alter identity,
+    /// addresses, or membership; tags carry over from the old
+    /// cert, re-validated against the vocabulary. Any CA-valid,
+    /// policy-bound, unexpired cert is accepted, not only the
+    /// registry's current one: if a renewal succeeds here but
+    /// the response is lost, the device still holds its older
+    /// cert and must be able to retry with it.
+    pub fn renew(&mut self, req: &RenewRequest, now: i64) -> Result<EnrolResponse, CoordError> {
+        if !valid_host_id(&req.host_id) {
+            return Err(CoordError::HostIdRefused);
+        }
+        // The challenge dies on any attempt: no proof-guessing
+        // retries against a spent or expired challenge.
+        let challenge = match self.challenges.remove(&req.challenge_id) {
+            Some(c) if c.host_id == req.host_id && now <= c.expires => c,
+            _ => return self.renew_refused(&req.host_id, CoordError::ChallengeRefused, now),
+        };
+        let host = match self.policy.hosts.get(&req.host_id) {
+            Some(h) => h.clone(),
+            None => return self.renew_refused(&req.host_id, CoordError::HostNotInPolicy, now),
+        };
+        let cert = &req.cert.cert;
+        if verify(&self.ca.verifying_key(), cert, &req.cert.sig).is_err()
+            || cert.host_id != req.host_id
+            || cert.wg_pub != host.wg_pub
+            || cert.rp_pub_sha256 != host.rp_pub_sha256
+            || cert.addr4 != host.addr4
+            || cert.addr6 != host.addr6
+        {
+            return self.renew_refused(&req.host_id, CoordError::CertInvalid, now);
+        }
+        if now >= cert.expires {
+            // The policy's expired-cert handling is "refuse"
+            // (validated at load): an expired cert is dead
+            // identity, and the Owner ceremony is the fallback.
+            return self.renew_refused(&req.host_id, CoordError::CertExpired, now);
+        }
+        let raw_record = match self.store.get(&format!("peer:{}", req.host_id))? {
+            Some(r) => r,
+            None => return self.renew_refused(&req.host_id, CoordError::NotEnrolled, now),
+        };
+        let record: PeerRecord = serde_json::from_str(&raw_record)
+            .map_err(|e| CoordError::Store(format!("corrupt registry entry: {e}")))?;
+        // Proof of possession of the policy-pinned WireGuard key.
+        let wg_raw = B64
+            .decode(&host.wg_pub)
+            .map_err(|_| CoordError::PubkeyEncodingRefused)?;
+        let wg_bytes: [u8; 32] = match wg_raw.try_into() {
+            Ok(b) => b,
+            Err(_) => return self.renew_refused(&req.host_id, CoordError::CertInvalid, now),
+        };
+        let shared =
+            StaticSecret::from(challenge.secret).diffie_hellman(&X25519Public::from(wg_bytes));
+        let mut proof_material = Vec::with_capacity(32 + 64 + 32);
+        proof_material.extend_from_slice(shared.as_bytes());
+        proof_material.extend_from_slice(req.challenge_id.as_bytes());
+        proof_material.extend_from_slice(req.host_id.as_bytes());
+        if shared.as_bytes().iter().all(|b| *b == 0) || sha256_hex(&proof_material) != req.proof {
+            return self.renew_refused(&req.host_id, CoordError::ProofRefused, now);
+        }
+        if cert
+            .tags
+            .iter()
+            .any(|t| !self.policy.tag_vocabulary.contains(t))
+        {
+            return self.renew_refused(&req.host_id, CoordError::TagRefused, now);
+        }
+        let mut tags = cert.tags.clone();
+        tags.sort();
+        let ttl = self.policy.renewal.cert_ttl_s;
+        let new_cert = Certificate {
+            v: 1,
+            host_id: req.host_id.clone(),
+            wg_pub: host.wg_pub.clone(),
+            rp_pub_sha256: host.rp_pub_sha256.clone(),
+            addr4: host.addr4.clone(),
+            addr6: host.addr6.clone(),
+            tags: tags.clone(),
+            issued: now,
+            expires: now + ttl,
+        };
+        let sig = sign(&self.ca, &new_cert).map_err(|e| CoordError::Store(e.to_string()))?;
+        let certdoc = SignedCertificate {
+            cert: new_cert,
+            sig,
+        };
+        let record = PeerRecord {
+            host_id: req.host_id.clone(),
+            wg_pub: host.wg_pub.clone(),
+            rp_pub_sha256: host.rp_pub_sha256.clone(),
+            addr4: host.addr4.clone(),
+            addr6: host.addr6.clone(),
+            tags,
+            cert: certdoc.clone(),
+            enrolled: record.enrolled,
+        };
+        let value = serde_json::to_string(&record)
+            .map_err(|e| CoordError::Store(format!("serialise record: {e}")))?;
+        self.store
+            .set(&format!("peer:{}", req.host_id), &value, ttl as u64)?;
+        self.audit("renew", &req.host_id, now)?;
+        Ok(EnrolResponse {
+            cert: certdoc,
+            addr4: host.addr4,
+            addr6: host.addr6,
+        })
+    }
+
+    /// Refuse a renewal, audit-chained in the enrol style
+    /// (`renew_refused`, detail `<host>:<WIRE_NAME>`). The audit
+    /// write is best-effort here: a store fault must not mask
+    /// the refusal's own wire name.
+    fn renew_refused<T>(
+        &mut self,
+        host_id: &str,
+        err: CoordError,
+        now: i64,
+    ) -> Result<T, CoordError> {
+        let _ = self.audit(
+            "renew_refused",
+            &format!("{host_id}:{}", err.wire_name()),
+            now,
+        );
+        Err(err)
     }
 
     /// Build and sign the current netmap. An empty registry still
@@ -765,6 +1100,7 @@ mod tests {
         let p = Policy {
             hosts,
             tag_vocabulary: vec!["fleet".into(), "egress".into(), "coordination".into()],
+            renewal: RenewalPolicy::default(),
         };
         (p, "policyhash".to_string())
     }
@@ -932,4 +1268,229 @@ mod tests {
         parse_enrol_request(&bytes).expect("mceliece-sized enrol parses");
     }
 
+    // --- Renewal (Owner ruling 2026-12-14) ---
+
+    fn device_secret() -> [u8; 32] {
+        [42u8; 32]
+    }
+
+    fn device_wg_pub() -> String {
+        let secret = StaticSecret::from(device_secret());
+        B64.encode(X25519Public::from(&secret).as_bytes())
+    }
+
+    fn renew_policy() -> (Policy, String) {
+        let mut hosts = BTreeMap::new();
+        hosts.insert(
+            "dev".to_string(),
+            PolicyHost {
+                wg_pub: device_wg_pub(),
+                rp_pub_sha256: sha256_hex(&[11u8; 32]),
+                addr4: "100.64.250.9".to_string(),
+                addr6: "fd42:5d00:1::9".to_string(),
+            },
+        );
+        let p = Policy {
+            hosts,
+            tag_vocabulary: vec!["fleet".into(), "egress".into(), "coordination".into()],
+            renewal: RenewalPolicy::default(),
+        };
+        (p, "policyhash".to_string())
+    }
+
+    fn renew_service() -> CoordService<InMemoryStore> {
+        let (p, h) = renew_policy();
+        CoordService::new(
+            InMemoryStore::default(),
+            SigningKey::from_bytes(&[7u8; 32]),
+            p,
+            h,
+            COMMIT.to_string(),
+        )
+    }
+
+    fn enrol_dev(svc: &mut CoordService<InMemoryStore>, now: i64) -> SignedCertificate {
+        let key = format!("enrol:{}", sha256_hex(b"cred-dev"));
+        svc.store_mut()
+            .set(&key, "dev", ENROL_CRED_TTL_S)
+            .expect("mint");
+        let req = EnrolRequest {
+            cred: "cred-dev".to_string(),
+            host_id: "dev".to_string(),
+            wg_pub: device_wg_pub(),
+            rp_pub_b64: B64.encode([11u8; 32]),
+            tags: vec!["fleet".to_string()],
+        };
+        svc.enrol(&req, now).expect("enrol dev").cert
+    }
+
+    fn challenge_for(svc: &mut CoordService<InMemoryStore>, now: i64) -> RenewChallengeResponse {
+        svc.renew_challenge(
+            &RenewChallengeRequest {
+                host_id: "dev".into(),
+            },
+            now,
+        )
+        .expect("challenge")
+    }
+
+    fn proof_for(
+        secret_bytes: &[u8; 32],
+        challenge: &RenewChallengeResponse,
+        host_id: &str,
+    ) -> String {
+        let secret = StaticSecret::from(*secret_bytes);
+        let eph_raw = B64.decode(&challenge.ephemeral_pub_b64).expect("eph b64");
+        let eph_bytes: [u8; 32] = eph_raw.try_into().expect("eph len");
+        let shared = secret.diffie_hellman(&X25519Public::from(eph_bytes));
+        let mut material = Vec::new();
+        material.extend_from_slice(shared.as_bytes());
+        material.extend_from_slice(challenge.challenge_id.as_bytes());
+        material.extend_from_slice(host_id.as_bytes());
+        sha256_hex(&material)
+    }
+
+    fn renew_req(
+        cert: SignedCertificate,
+        challenge: &RenewChallengeResponse,
+        proof: String,
+    ) -> RenewRequest {
+        RenewRequest {
+            host_id: "dev".to_string(),
+            cert,
+            challenge_id: challenge.challenge_id.clone(),
+            proof,
+        }
+    }
+
+    #[test]
+    fn renew_happy_path_extends_and_preserves_identity() {
+        let mut svc = renew_service();
+        let cert = enrol_dev(&mut svc, NOW);
+        let ch = challenge_for(&mut svc, NOW + 100);
+        let proof = proof_for(&device_secret(), &ch, "dev");
+        let resp = svc
+            .renew(&renew_req(cert.clone(), &ch, proof), NOW + 100)
+            .expect("renew");
+        let ca_pub = SigningKey::from_bytes(&[7u8; 32]).verifying_key();
+        verify(&ca_pub, &resp.cert.cert, &resp.cert.sig).expect("renewed cert verifies");
+        assert_eq!(resp.cert.cert.issued, NOW + 100);
+        assert_eq!(resp.cert.cert.expires, NOW + 100 + CERT_TTL_S);
+        assert_eq!(resp.cert.cert.wg_pub, cert.cert.wg_pub);
+        assert_eq!(resp.cert.cert.rp_pub_sha256, cert.cert.rp_pub_sha256);
+        assert_eq!(resp.cert.cert.addr4, "100.64.250.9");
+        assert_eq!(resp.cert.cert.tags, vec!["fleet".to_string()]);
+        // The registry now carries the fresh cert.
+        let signed = svc.netmap(NOW + 100).expect("netmap");
+        assert_eq!(signed.netmap.peers.len(), 1);
+        assert_eq!(
+            signed.netmap.peers[0].cert.cert.expires,
+            NOW + 100 + CERT_TTL_S
+        );
+        let dump = svc.audit_dump().expect("dump");
+        assert!(dump.iter().any(|e| e.event == "renew" && e.detail == "dev"));
+        assert!(svc.store_mut().ttl_lint().is_empty());
+    }
+
+    #[test]
+    fn renew_wrong_key_proof_refused_and_challenge_burned() {
+        let mut svc = renew_service();
+        let cert = enrol_dev(&mut svc, NOW);
+        let ch = challenge_for(&mut svc, NOW);
+        let bad = proof_for(&[9u8; 32], &ch, "dev");
+        let r = svc.renew(&renew_req(cert.clone(), &ch, bad), NOW);
+        assert!(matches!(r, Err(CoordError::ProofRefused)));
+        // The spent challenge cannot be retried with the right proof.
+        let good = proof_for(&device_secret(), &ch, "dev");
+        let r = svc.renew(&renew_req(cert, &ch, good), NOW);
+        assert!(matches!(r, Err(CoordError::ChallengeRefused)));
+        let dump = svc.audit_dump().expect("dump");
+        assert!(dump
+            .iter()
+            .any(|e| { e.event == "renew_refused" && e.detail.contains("RENEWAL_PROOF_REFUSED") }));
+    }
+
+    #[test]
+    fn renew_tampered_and_expired_certs_refused() {
+        let mut svc = renew_service();
+        let cert = enrol_dev(&mut svc, NOW);
+        // Tampered: an address changed after signing.
+        let mut tampered = cert.clone();
+        tampered.cert.addr4 = "100.64.250.99".to_string();
+        let ch = challenge_for(&mut svc, NOW);
+        let proof = proof_for(&device_secret(), &ch, "dev");
+        let r = svc.renew(&renew_req(tampered, &ch, proof), NOW);
+        assert!(matches!(r, Err(CoordError::CertInvalid)));
+        // Expired: a fresh challenge after the cert's expiry does
+        // not revive it (policy: refuse; Owner ceremony instead).
+        let later = NOW + CERT_TTL_S + 10;
+        let ch = challenge_for(&mut svc, later);
+        let proof = proof_for(&device_secret(), &ch, "dev");
+        let r = svc.renew(&renew_req(cert, &ch, proof), later);
+        assert!(matches!(r, Err(CoordError::CertExpired)));
+        let dump = svc.audit_dump().expect("dump");
+        assert!(dump
+            .iter()
+            .any(|e| e.event == "renew_refused" && e.detail.contains("CERT_EXPIRED")));
+    }
+
+    #[test]
+    fn renew_unenrolled_and_removed_hosts_refused() {
+        // In policy, CA-valid cert, correct proof — never enrolled.
+        let mut svc = renew_service();
+        let ca = SigningKey::from_bytes(&[7u8; 32]);
+        let cert = Certificate {
+            v: 1,
+            host_id: "dev".to_string(),
+            wg_pub: device_wg_pub(),
+            rp_pub_sha256: sha256_hex(&[11u8; 32]),
+            addr4: "100.64.250.9".to_string(),
+            addr6: "fd42:5d00:1::9".to_string(),
+            tags: vec!["fleet".to_string()],
+            issued: NOW,
+            expires: NOW + CERT_TTL_S,
+        };
+        let sig = sign(&ca, &cert).expect("sign");
+        let signed = SignedCertificate { cert, sig };
+        let ch = challenge_for(&mut svc, NOW);
+        let proof = proof_for(&device_secret(), &ch, "dev");
+        let r = svc.renew(&renew_req(signed, &ch, proof), NOW);
+        assert!(matches!(r, Err(CoordError::NotEnrolled)));
+        // Removed from policy (or never in it): no challenge is
+        // issued in the first place.
+        let r = svc.renew_challenge(
+            &RenewChallengeRequest {
+                host_id: "ghost".into(),
+            },
+            NOW,
+        );
+        assert!(matches!(r, Err(CoordError::HostNotInPolicy)));
+    }
+
+    #[test]
+    fn enrol_uses_policy_cert_ttl() {
+        let (mut p, h) = renew_policy();
+        p.renewal.cert_ttl_s = 1_000;
+        let mut svc = CoordService::new(
+            InMemoryStore::default(),
+            SigningKey::from_bytes(&[7u8; 32]),
+            p,
+            h,
+            COMMIT.to_string(),
+        );
+        let cert = enrol_dev(&mut svc, NOW);
+        assert_eq!(cert.cert.expires, NOW + 1_000);
+    }
+
+    #[test]
+    fn renewal_policy_load_validation() {
+        // The founding policy shape (no renewal object) loads
+        // with the founding values as defaults.
+        let (p, _) = Policy::load(br#"{"hosts":{},"tag_vocabulary":[]}"#).expect("load");
+        assert_eq!(p.renewal.cert_ttl_s, CERT_TTL_S);
+        assert_eq!(p.renewal.expired_cert_renewal, "refuse");
+        // An unimplemented expired-cert behaviour fails closed.
+        let bad = br#"{"hosts":{},"tag_vocabulary":[],"renewal":{"expired_cert_renewal":"grace"}}"#;
+        assert!(matches!(Policy::load(bad), Err(CoordError::Policy(_))));
+    }
 }

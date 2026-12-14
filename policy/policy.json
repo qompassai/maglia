@@ -13,6 +13,11 @@
    "wg_pub": "shZlsNyy4t+zfWw+ZUTwzzEIFwnRsGOqdWlvOnL7IAM="
   }
  },
+ "renewal": {
+  "cert_ttl_s": 86400,
+  "expired_cert_renewal": "refuse",
+  "renew_before_fraction": 0.5
+ },
  "tag_vocabulary": [
   "fleet",
   "egress",

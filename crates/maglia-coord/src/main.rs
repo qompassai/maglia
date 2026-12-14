@@ -1,7 +1,8 @@
 //! maglia-coord binary: the coordination service's HTTP listeners.
 //!
 //! Two modes, mirroring the seat: `enrol` (bootstrap listener,
-//! `/enrol` only) and `data` (overlay listener: `/netmap`, `/audit`,
+//! `/enrol` plus the renewal pair `/renew-challenge` and
+//! `/renew`) and `data` (overlay listener: `/netmap`, `/audit`,
 //! `/presence`, `/schedule`, `/audit-alert`). All logic lives in
 //! the library; this shell only parses bounded HTTP requests and
 //! maps `CoordError` onto the seat's status vocabulary.
@@ -16,8 +17,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use ed25519_dalek::SigningKey;
 use maglia_coord::{
-    parse_audit_alert_request, parse_enrol_request, parse_presence_request, parse_schedule_request,
-    CoordError, CoordService, Policy, ValkeyStore, REQUEST_BYTES_MAX,
+    parse_audit_alert_request, parse_enrol_request, parse_presence_request,
+    parse_renew_challenge_request, parse_renew_request, parse_schedule_request, CoordError,
+    CoordService, Policy, ValkeyStore, REQUEST_BYTES_MAX,
 };
 use std::env;
 use std::fs;
@@ -163,13 +165,20 @@ fn route(
 ) -> (u16, String) {
     // Listener separation (seat discipline): enrol verbs only on
     // the bootstrap listener, data verbs only on the overlay one.
-    if (req.path == "/enrol") != (mode == "enrol") {
+    let enrol_verb = matches!(req.path.as_str(), "/enrol" | "/renew-challenge" | "/renew");
+    if enrol_verb != (mode == "enrol") {
         return (404, "{\"error\":\"WRONG_LISTENER\"}".to_string());
     }
     let ok = serde_json::json!({"ok": true});
     match (req.method.as_str(), req.path.as_str()) {
         ("POST", "/enrol") => {
             respond_result(parse_enrol_request(&req.body).and_then(|r| svc.enrol(&r, now)))
+        }
+        ("POST", "/renew-challenge") => respond_result(
+            parse_renew_challenge_request(&req.body).and_then(|r| svc.renew_challenge(&r, now)),
+        ),
+        ("POST", "/renew") => {
+            respond_result(parse_renew_request(&req.body).and_then(|r| svc.renew(&r, now)))
         }
         ("GET", "/netmap") => respond_result(svc.netmap(now)),
         ("GET", "/audit") => respond_result(svc.audit_dump()),
