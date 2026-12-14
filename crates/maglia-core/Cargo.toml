@@ -3,6 +3,8 @@ name = "maglia-core"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+readme = "../../README.md"
+repository = "https://github.com/qompassai/maglia"
 rust-version.workspace = true
 description = "maglia wire types, canonical form, and Ed25519 signing (STUDY.md SS2.3)"
 

@@ -3,12 +3,14 @@ name = "maglia-mcp-core"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+readme = "../../README.md"
+repository = "https://github.com/qompassai/maglia"
 rust-version.workspace = true
 description = "Framework-free core for the maglia MCP wrapper: maglia-coord HTTP client, the Owner-approval enrolment gate, credential minting, and the wrapper audit log."
 
 [dependencies]
 base64.workspace = true
-maglia-core = { path = "../maglia-core" }
+maglia-core = { version = "0.1.0", path = "../maglia-core" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

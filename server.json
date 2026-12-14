@@ -16,17 +16,17 @@
         "zenodoCommunity": "https://zenodo.org/communities/qompassai"
       },
       "ai.qompass/maglia/generated-from": {
-        "date": "2026-12-11",
-        "generator": "fleet shape-cure lane C 2026-12-11 (authored from repo manifest + README; not install-generated)",
-        "sourceCommit": "01da786"
+        "date": "2026-12-14",
+        "generator": "mcp release lane 2026-12-14 (crates.io 0.1.0 release of the maglia wrapper; supersedes the 2026-12-11 coord discovery record)",
+        "sourceCommit": "65a148a"
       }
     }
   },
-  "description": "Maglia is the Qompass AI estate's own multi-node post-quantum VPN: kernel WireGuard data plane, Rosenpass hybrid Classic McEliece + ML-KEM-768 key plane, and an estate-built coordination plane (maglia-coord) that distributes keys and policy but never sees traffic. This identity enrolment is authored from the repo: maglia-coord is a coordination server, not an MCP stdio server; the card is a discovery record carrying the /opt invocation of record.",
+  "description": "maglia - the Qompass AI estate's post-quantum VPN coordination plane as an MCP stdio server (6 tools over maglia-coord's HTTP API): Owner-approval-gated device enrolment, CA-signed netmap reads, presence, Rosenpass rotation schedule, and the audit digest chain. Kernel WireGuard data plane; Rosenpass hybrid Classic McEliece + ML-KEM-768 key plane; the wrapper never holds the CA key.",
   "name": "ai.qompass/maglia",
   "packages": [
     {
-      "identifier": "maglia-coord",
+      "identifier": "maglia",
       "registryType": "cargo",
       "transport": {
         "type": "stdio"
