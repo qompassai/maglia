@@ -22,7 +22,7 @@
       }
     }
   },
-  "description": "maglia - the Qompass AI estate's post-quantum VPN coordination plane as an MCP stdio server (6 tools over maglia-coord's HTTP API): Owner-approval-gated device enrolment, CA-signed netmap reads, presence, Rosenpass rotation schedule, and the audit digest chain. Kernel WireGuard data plane; Rosenpass hybrid Classic McEliece + ML-KEM-768 key plane; the wrapper never holds the CA key.",
+  "description": "maglia - post-quantum VPN coordination plane as an MCP stdio server (6 tools, gated enrolment)",
   "name": "ai.qompass/maglia",
   "packages": [
     {
