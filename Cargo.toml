@@ -5,7 +5,7 @@
 # stock Rosenpass (STUDY.md SS6 hard line).
 [workspace]
 resolver = "2"
-members = ["crates/maglia-core", "crates/maglia-agent", "crates/maglia-coord"]
+members = ["crates/maglia-core", "crates/maglia-agent", "crates/maglia-coord", "crates/maglia-mcp-core", "crates/maglia-mcp"]
 
 [workspace.package]
 edition = "2021"
@@ -18,3 +18,7 @@ ed25519-dalek = "2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+# rmcp is pinned to the fleet version (D-113 standardization): the
+# maglia-mcp wrapper serves one protocol era only (2026-07-28).
+rmcp = { version = "=3.8.0", default-features = false, features = ["server"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util", "io-std", "sync"] }
