@@ -213,7 +213,7 @@ impl ServerHandler for MagliaServer {
         info.protocol_version = ProtocolVersion::V_2026_07_28;
         info.capabilities = ServerCapabilities::builder().enable_tools().build();
         info.server_info =
-            Implementation::new("maglia-mcp", env!("CARGO_PKG_VERSION")).with_title("Maglia MCP");
+            Implementation::new("maglia", env!("CARGO_PKG_VERSION")).with_title("Maglia MCP");
         info.instructions = Some(
             "maglia-mcp is the MCP wrapper for maglia, the estate's post-quantum VPN \
              coordination plane. maglia-coord itself is an HTTP service, not an MCP \
