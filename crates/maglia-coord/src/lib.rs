@@ -931,5 +931,4 @@ mod tests {
         assert!(bytes.len() <= REQUEST_BYTES_MAX);
         parse_enrol_request(&bytes).expect("mceliece-sized enrol parses");
     }
-
 }

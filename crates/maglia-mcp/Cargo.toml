@@ -1,0 +1,25 @@
+[package]
+name = "maglia-mcp"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "maglia-mcp - MCP stdio wrapper for the maglia coordination plane (maglia-coord's HTTP API) on the fleet rmcp pin, modern era only. Enrolment is gated by single-use Owner approval artefacts."
+
+[dependencies]
+# rmcp is pinned to the fleet version (D-113 standardization): one
+# protocol era only (2026-07-28), era guard in src/guard.rs.
+rmcp.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+maglia-mcp-core = { path = "../maglia-mcp-core" }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+# The installed binary is `maglia-mcp` (/opt/maglia/bin/maglia-mcp,
+# beside maglia-coord).
+[[bin]]
+name = "maglia-mcp"
+path = "src/main.rs"
