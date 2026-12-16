@@ -52,23 +52,90 @@ pub struct Config {
     pub state_dir: PathBuf,
 }
 
+/// The settings maglia-mcp reads from its XDG config file,
+/// `$XDG_CONFIG_HOME/maglia/maglia.toml` (XDG_CONFIG_HOME resolved
+/// env-first; `~/.config` when it is unset or empty). Every field
+/// is optional; an absent field falls through to the next
+/// precedence layer.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileConfig {
+    /// Enrol listener address (env `MAGLIA_ENROL_ADDR` outranks).
+    pub enrol_addr: Option<String>,
+    /// Data listener address (env `MAGLIA_DATA_ADDR` outranks).
+    pub data_addr: Option<String>,
+    /// Valkey address (env `MAGLIA_VALKEY_ADDR` outranks).
+    pub valkey_addr: Option<String>,
+    /// Wrapper state dir (env `MAGLIA_MCP_STATE_DIR` outranks).
+    pub state_dir: Option<PathBuf>,
+}
+
+/// Resolve the config file path: an explicit `--config` path
+/// wins; otherwise `$XDG_CONFIG_HOME/maglia/maglia.toml`, with
+/// `$HOME/.config` as the XDG fallback. `None` when neither
+/// XDG_CONFIG_HOME nor HOME is set (no file layer then).
+pub fn config_file_path(explicit: Option<&std::path::Path>) -> Option<PathBuf> {
+    if let Some(path) = explicit {
+        return Some(path.to_path_buf());
+    }
+    let base = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
+    };
+    Some(base.join("maglia").join("maglia.toml"))
+}
+
+/// Load the XDG config file. A missing file is not an error — the
+/// defaults apply, exactly as before this file existed. A file
+/// that exists but does not parse is an `Err`: a config the
+/// operator wrote and the wrapper silently ignored would be
+/// worse than no config at all.
+pub fn load_file_config(explicit: Option<&std::path::Path>) -> Result<FileConfig, String> {
+    let Some(path) = config_file_path(explicit) else {
+        return Ok(FileConfig::default());
+    };
+    if !path.exists() {
+        return Ok(FileConfig::default());
+    }
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("maglia-mcp: cannot read config {}: {e}", path.display()))?;
+    toml::from_str(&text)
+        .map_err(|e| format!("maglia-mcp: invalid config {}: {e}", path.display()))
+}
+
 impl Config {
-    /// Resolve from `MAGLIA_ENROL_ADDR`, `MAGLIA_DATA_ADDR`,
-    /// `MAGLIA_VALKEY_ADDR`, `MAGLIA_MCP_STATE_DIR`; the state dir
-    /// defaults to `~/.local/share/maglia-mcp`.
+    /// Resolve from the environment only (no config file layer).
+    /// Panics on a malformed config file — see
+    /// [`Config::from_env_with`].
     pub fn from_env() -> Config {
+        Self::from_env_with(None).unwrap_or_else(|message| panic!("{message}"))
+    }
+
+    /// Resolve with the XDG config file layer: `MAGLIA_ENROL_ADDR`,
+    /// `MAGLIA_DATA_ADDR`, `MAGLIA_VALKEY_ADDR`,
+    /// `MAGLIA_MCP_STATE_DIR` outrank the file; the file outranks
+    /// the compiled-in defaults; the state dir default is
+    /// `~/.local/share/maglia-mcp`.
+    pub fn from_env_with(explicit: Option<&std::path::Path>) -> Result<Config, String> {
+        let file = load_file_config(explicit)?;
         let get = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         let state_dir = get("MAGLIA_MCP_STATE_DIR")
             .map(PathBuf::from)
+            .or(file.state_dir)
             .or_else(|| get("HOME").map(|h| PathBuf::from(h).join(".local/share/maglia-mcp")))
             .unwrap_or_else(|| PathBuf::from(".local/share/maglia-mcp"));
-        Config {
-            enrol_addr: get("MAGLIA_ENROL_ADDR").unwrap_or_else(|| DEFAULT_ENROL_ADDR.to_string()),
-            data_addr: get("MAGLIA_DATA_ADDR").unwrap_or_else(|| DEFAULT_DATA_ADDR.to_string()),
+        Ok(Config {
+            enrol_addr: get("MAGLIA_ENROL_ADDR")
+                .or(file.enrol_addr)
+                .unwrap_or_else(|| DEFAULT_ENROL_ADDR.to_string()),
+            data_addr: get("MAGLIA_DATA_ADDR")
+                .or(file.data_addr)
+                .unwrap_or_else(|| DEFAULT_DATA_ADDR.to_string()),
             valkey_addr: get("MAGLIA_VALKEY_ADDR")
+                .or(file.valkey_addr)
                 .unwrap_or_else(|| DEFAULT_VALKEY_ADDR.to_string()),
             state_dir,
-        }
+        })
     }
 
     /// The directory holding live approval artefacts.
@@ -641,6 +708,18 @@ mod tests {
     use std::path::Path;
 
     const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn file_config_parses_known_keys_and_rejects_unknown() {
+        let cfg: FileConfig = toml::from_str(
+            "enrol_addr = \"127.0.0.1:7749\"\nstate_dir = \"/srv/maglia-mcp\"\n",
+        )
+        .expect("valid file parses");
+        assert_eq!(cfg.enrol_addr.as_deref(), Some("127.0.0.1:7749"));
+        assert_eq!(cfg.state_dir, Some(PathBuf::from("/srv/maglia-mcp")));
+        assert!(toml::from_str::<FileConfig>("bogus = 1\n").is_err());
+        assert!(FileConfig::default().data_addr.is_none());
+    }
 
     #[derive(Default)]
     struct FakeCoord {

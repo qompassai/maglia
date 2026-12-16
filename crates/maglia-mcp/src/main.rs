@@ -1,7 +1,9 @@
 //! maglia-mcp — MCP stdio wrapper for the maglia coordination
 //! plane. Transport wiring only; the logic lives in
 //! `maglia-mcp-core` and the handler in the sibling `server`
-//! module.
+//! module. Configuration resolves env > the XDG config file
+//! `$XDG_CONFIG_HOME/maglia/maglia.toml` (or `--config <file>`)
+//! > compiled defaults (see `maglia_mcp_core::Config`).
 //!
 //! The MCP framing runs on rmcp 3.8 and speaks the modern
 //! protocol era only (2026-07-28): sessions open with
@@ -29,7 +31,35 @@ const DUPLEX_BUFFER_BYTES: usize = 1024 * 1024;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = Config::from_env();
+    // `--config <file>` names the XDG config file to read instead
+    // of the default path; it is the only argument the wrapper
+    // takes. A malformed config file refuses startup (exit 2).
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut config_arg: Option<std::path::PathBuf> = None;
+    let mut i = 0;
+    while i < argv.len() {
+        match argv[i].as_str() {
+            "--config" => {
+                let Some(v) = argv.get(i + 1) else {
+                    eprintln!("maglia-mcp: --config needs a value");
+                    std::process::exit(2);
+                };
+                config_arg = Some(v.into());
+                i += 2;
+            }
+            other => {
+                eprintln!("maglia-mcp: unknown argument {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let config = match Config::from_env_with(config_arg.as_deref()) {
+        Ok(config) => config,
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(2);
+        }
+    };
     eprintln!(
         "maglia-mcp {} (enrol: {}, data: {}, valkey: {}, state: {})",
         env!("CARGO_PKG_VERSION"),
