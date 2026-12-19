@@ -103,3 +103,59 @@ and enrols over the loopback listener.
    `~/.local/share/maglia-mcp/audit.jsonl`.
 5. The coordinator issues a 24 h certificate; the peer appears in
    `/netmap`.
+
+## Certificate renewal (automated)
+
+Renewal of an already-enrolled device is an automated service
+act (Owner ruling 2026-12-14); only NEW devices go through the
+ceremony above. The renewal policy is policy-as-code: the
+`renewal` object in `policy/policy.json` (`cert_ttl_s`,
+`renew_before_fraction`, `expired_cert_renewal`), deployed and
+pin-verified like every other policy change.
+
+How it works:
+
+- Each node runs `maglia-renew` under a systemd timer (primo:
+  user timer; hatch: system timer), ticking every 15 minutes.
+  The client reads its cert and does nothing until the cert's
+  remaining life is at or below the policy's renew-before
+  window (fraction 0.5 = half-life).
+- The client asks the enrol listener for a challenge
+  (`POST /renew-challenge`): the coord mints an ephemeral
+  X25519 keypair, keeps the secret in process memory only
+  (never in Valkey — the never-list), and returns the public
+  half with a 5-minute life.
+- The client proves possession of its WireGuard private key:
+  `proof = sha256(X25519(wg_priv, ephemeral_pub) ‖ challenge_id
+  ‖ host_id)`, and presents its current cert with the proof
+  (`POST /renew`). The challenge dies on any attempt.
+- The coord verifies the cert's CA signature and its binding
+  against policy (identity, addresses, key hashes — renewal
+  cannot change any of them), checks the cert is unexpired
+  and the host enrolled, verifies the proof against the
+  policy-pinned public key, then issues a fresh cert with the
+  policy TTL and audit-chains a `renew` entry. Refusals are
+  audit-chained as `renew_refused` with the wire name.
+- The client verifies the fresh cert against `ca-pub.pem` and
+  its own identity before replacing its cert file (atomic,
+  0600).
+
+Failure modes, by design:
+
+- **Expired cert: refused** (`CERT_EXPIRED`). The fallback is
+  the enrolment ceremony above — a fresh Owner-approved
+  enrolment. If a node's renewal timer has been down for more
+  than half a cert life, check it before the cert lapses:
+  `maglia-renew --config <node config>` prints the remaining
+  life even when it does nothing.
+- **Coord restart** drops outstanding challenges; the client
+  retries on its next tick. Nothing else is lost: certs and
+  peer records live in Valkey (appendonly).
+- **Removed from policy** = renewal refused
+  (`HOST_NOT_IN_POLICY`). The peer record still ages out on
+  its own TTL; removal from the netmap is complete when the
+  record lapses.
+- Primo renews its own cert through the same path (loopback,
+  no special case). Hatch reaches the enrol listener through
+  a per-run SSH tunnel opened by its timer service — never a
+  standing enrol window.

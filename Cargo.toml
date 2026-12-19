@@ -1,11 +1,12 @@
 # maglia -- estate PQ fleet VPN: coordination plane (Rust).
 # Workspace layout: maglia-core (wire types + signing), maglia-agent
-# (peer-side netmap law), maglia-coord (coordination service).
+# (peer-side netmap law), maglia-coord (coordination service),
+# maglia-renew (node-side certificate renewal client).
 # The data plane is adopted, never built here: kernel WireGuard +
 # stock Rosenpass (STUDY.md SS6 hard line).
 [workspace]
 resolver = "2"
-members = ["crates/maglia-core", "crates/maglia-agent", "crates/maglia-coord", "crates/maglia-mcp-core", "crates/maglia-mcp"]
+members = ["crates/maglia-core", "crates/maglia-agent", "crates/maglia-coord", "crates/maglia-renew", "crates/maglia-mcp-core", "crates/maglia-mcp"]
 
 [workspace.package]
 edition = "2021"
@@ -22,3 +23,4 @@ sha2 = "0.10"
 # maglia-mcp wrapper serves one protocol era only (2026-07-28).
 rmcp = { version = "=3.8.0", default-features = false, features = ["server"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "io-util", "io-std", "sync"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
